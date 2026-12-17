@@ -4,6 +4,16 @@ All notable changes to `medusa-plugin-print-trail` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 package uses [semantic versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-16
+
+**Upgrading.** Run `npx medusa db:migrate` after you upgrade. There is one new column, `print_trail_order.phone_withheld`. Orders that Print Trail refused before the upgrade because the phone number contained an email address are not sent again automatically. They show "Print Trail rejected the order (HTTP 422)". Open each such order and click **Resend / retry confirm**.
+
+### Fixed
+
+- **The plugin sends an order whose phone number contains an email address.** The Print Trail API (from API 1.18.0) refuses an order with a phone number that contains "@", so such an order did not reach Print Trail. The plugin now sends the order with no phone number. It does not take the phone number from the other address. The plugin checks only for the "@" in the phone number as it is sent (at most 50 characters), not the format of the phone number. A `payload` hook that sends its own phone number without "@", or removes the delivery contact, sets what is sent. A hook that changes only other contact fields does not.
+- The Print Trail section of the order then shows this line: "The phone number contains an email address, so Print Trail did not receive a phone number. If the carrier must have a phone number, add the phone number to the order in Print Trail." The line stays while the last order that Print Trail accepted has no phone number for this reason, whatever other attention the order shows. The line goes when a later send includes a phone number, when the order is cancelled, finished or dispatched, or when the notice below is marked as resolved.
+- The order also gets the same notice as its attention, on the order and on the Needs attention page, one time for each Print Trail order. If other attention shows at that time (a blocked confirmation, for example), the notice comes at the first later send that leaves no other attention. The notice does not stop the order. Use **Mark as resolved** to clear it. Other attention for the order replaces it, a retry keeps it, and a cancel clears it.
+
 ## [1.2.0] - 2026-11-08
 
 **Upgrading.** Nothing to do: no migration, and no option changes. The plugin options in `medusa-config.ts` stay the defaults, and every setting reads as before until someone changes it in the admin. Points to know about the settings now edited in the admin:

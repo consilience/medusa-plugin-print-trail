@@ -144,6 +144,53 @@ describe("buildCreatePayload", () => {
     }
   })
 
+  it("sends no phone that holds an email address, checked after trimming", () => {
+    for (const phone of ["ada@example.com", "  ada@example.com  ", "0123 @ home", "@"]) {
+      const r = buildCreatePayload({ ...base, shippingAddress: { ...address, phone } })
+      expect(r.ok).toBe(true)
+      if (r.ok) {
+        expect(r.payload.shippingDetails?.deliveryContact).not.toHaveProperty("phone")
+        expect(r.payload.shippingDetails?.deliveryContact).toMatchObject({ firstName: "Ada", email: "ada@example.com" })
+        expect(r.phoneWithheld).toBe(true)
+      }
+    }
+  })
+
+  it("sends any other phone unchanged, with no format check", () => {
+    for (const phone of ["01234 567890", "01234 567890 ext 12", "+44 (0)20 7946 0000", "call the shop"]) {
+      const r = buildCreatePayload({ ...base, shippingAddress: { ...address, phone } })
+      expect(r.ok && r.payload.shippingDetails?.deliveryContact?.phone).toBe(phone)
+      expect(r.ok && r.phoneWithheld).toBeFalsy()
+    }
+    const none = buildCreatePayload({ ...base, shippingAddress: { ...address, phone: null } })
+    expect(none.ok && none.payload.shippingDetails?.deliveryContact?.phone).toBeUndefined()
+    expect(none.ok && none.phoneWithheld).toBeFalsy()
+  })
+
+  it("checks the phone as it would be sent, after the 50-character limit", () => {
+    const long = `${"0".repeat(50)}@example.com`
+    const r = buildCreatePayload({ ...base, shippingAddress: { ...address, phone: long } })
+    expect(r.ok && r.payload.shippingDetails?.deliveryContact?.phone).toBe("0".repeat(50))
+    expect(r.ok && r.phoneWithheld).toBeFalsy()
+  })
+
+  it("never takes the phone from the other address when it withholds one", () => {
+    const r = buildCreatePayload({
+      ...base,
+      shippingAddress: { ...address, phone: "ada@example.com" },
+      billingAddress: { ...address, phone: "01234 567890" },
+    })
+    expect(r.ok && r.payload.shippingDetails?.deliveryContact?.phone).toBeUndefined()
+    const billing = buildCreatePayload({
+      ...base,
+      shippingAddress: { ...address, country_code: null, phone: "01234 567890" },
+      billingAddress: { ...address, address_1: "2 Billing Rd", phone: "bill@example.com" },
+    })
+    expect(billing.ok && billing.payload.shippingDetails?.postalAddress?.address1).toBe("2 Billing Rd")
+    expect(billing.ok && billing.payload.shippingDetails?.deliveryContact?.phone).toBeUndefined()
+    expect(billing.ok && billing.phoneWithheld).toBe(true)
+  })
+
   it("blocks an incomplete address when billing can't stand in", () => {
     const r = buildCreatePayload({ ...base, shippingAddress: { ...address, country_code: null } })
     expect(r).toMatchObject({ ok: false, reason: "address-incomplete" })

@@ -227,6 +227,8 @@ export type OrderRowView = {
   next_attempt_at: string | null
   cancel_status: string | null
   held_lines: number
+  // The last order Print Trail accepted went without the delivery phone.
+  phone_withheld: boolean
   fulfilments: FulfilmentView[]
   cancel_warning: FulfilmentView[] | null
   actions: { refresh: boolean; resend: boolean; resend_as_new: boolean; dismiss: boolean }

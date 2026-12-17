@@ -25,12 +25,12 @@ import {
   diffRemote,
   isSyncAttention,
   keepDismissed,
+  localAttention,
   nextAttention,
   pickRemote,
   readDismissed,
   remoteAttentionKeys,
   writeDismissed,
-  OVERRIDING_ATTENTION,
   planDispatch,
   remoteAttention,
   type CreateDispatch,
@@ -140,12 +140,6 @@ async function recorded(store: SyncStore, rowId: string, kind: string, key: stri
   const existing = await store.listPrintTrailOrderEvents({ print_trail_order_id: rowId, kind })
   return existing.some((e) => e.data?.key === key)
 }
-
-// A Medusa-side sync code replaces another sync code or nothing, never a send
-// block or other non-sync attention.
-// A Print Trail cancel or full edit keeps showing.
-const localAttention = (current: string | null | undefined, code: string) =>
-  !current || (isSyncAttention(current) && !OVERRIDING_ATTENTION.has(current)) ? code : current
 
 const eventData = (row: PrintTrailOrderRow) => ({
   order_id: row.order_id,

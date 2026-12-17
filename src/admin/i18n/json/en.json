@@ -345,6 +345,7 @@
       "not-sent": "Nothing was sent"
     },
     "held": "{{count}} items held back",
+    "phoneWithheld": "The phone number contains an email address, so Print Trail did not receive a phone number. If the carrier must have a phone number, add the phone number to the order in Print Trail.",
     "cancelWarning": "Print Trail has already started on this order. Cancelling it in Medusa may not stop these fulfilments:",
     "claim": "Claim",
     "exchange": "Exchange",
@@ -481,7 +482,8 @@
       "refunded-not-cancelled": "Fully refunded but not cancelled",
       "return-before-dispatch": "A return was asked for before dispatch",
       "no-pt-shipping-method": "A Print Trail item is on an order with no Print Trail shipping",
-      "pt-pre-order-inactive": "A pre-order product isn't active at Print Trail, so the order waits"
+      "pt-pre-order-inactive": "A pre-order product isn't active at Print Trail, so the order waits",
+      "phone-withheld": "The phone number contains an email address, so Print Trail did not receive a phone number. If the carrier must have a phone number, add the phone number to the order in Print Trail."
     }
   },
   "block": {

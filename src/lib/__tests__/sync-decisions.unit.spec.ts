@@ -12,6 +12,7 @@ import {
   diffRemote,
   isSyncAttention,
   labelsFrom,
+  localAttention,
   matchPrintTrailOrder,
   nextAttention,
   planDispatch,
@@ -169,6 +170,19 @@ describe("attention", () => {
     )
     expect(remoteAttention({ confirmed_at: null }, pt({ status: "draft", fulfillableStatus: "not-fulfillable" }))).toBeNull()
     expect(remoteAttention(confirmed, pt())).toBeNull()
+  })
+
+  it("lets any other code replace the phone notice, and keeps it otherwise", () => {
+    expect(isSyncAttention("phone-withheld")).toBe(false)
+    expect(nextAttention("phone-withheld", null)).toBe("phone-withheld")
+    expect(nextAttention("phone-withheld", "pt-holding")).toBe("pt-holding")
+    expect(nextAttention("phone-withheld", "pt-cancelled")).toBe("pt-cancelled")
+    expect(localAttention("phone-withheld", "dispatch-mismatch")).toBe("dispatch-mismatch")
+    expect(localAttention("phone-withheld", "complete-manually")).toBe("complete-manually")
+    expect(localAttention("unmatched-skus", "dispatch-mismatch")).toBe("unmatched-skus")
+    expect(localAttention("pt-holding", "dispatch-mismatch")).toBe("dispatch-mismatch")
+    expect(localAttention("pt-cancelled", "dispatch-mismatch")).toBe("pt-cancelled")
+    expect(localAttention(null, "dispatch-mismatch")).toBe("dispatch-mismatch")
   })
 
   it("nextAttention never clears a send block", () => {

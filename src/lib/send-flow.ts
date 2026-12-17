@@ -7,7 +7,8 @@ import { orderOverLimits, OVER_LIMITS } from "./input-limits"
 import { paymentTotals, type GraphOrder, type SelectedLine } from "./lines"
 import { printTrailOrderNumber } from "./order-number"
 import { markWaitingSkus, outOfStockSkus, rememberWaiting, waitingFulfilments } from "./pre-order"
-import { FINISHED_ORDER_STATUSES, remoteAttention } from "./sync-decisions"
+import { FINISHED_ORDER_STATUSES, NOTICE_ATTENTION, PHONE_WITHHELD, remoteAttention } from "./sync-decisions"
+import { withoutEmailPhone } from "./payload"
 import { preparePayload, type PreparedPayload } from "./hooks"
 import {
   ACCESS_ATTENTION,
@@ -49,6 +50,8 @@ export type PrintTrailOrderRow = {
   held_lines?: { lineItemId: string; quantity: number }[] | null
   // Print Trail fulfilment uuids seen waiting for a pre-order release.
   pre_order_fulfilments?: string[] | null
+  // The last accepted post went without the delivery phone (API 1.18.0).
+  phone_withheld?: boolean | null
   [k: string]: unknown
 }
 
@@ -111,6 +114,9 @@ export type CreateOutcome = {
   raised?: string
   // Set on "transient" when the retry costs no attempt (deferralFor).
   deferral?: Deferral
+  // Set when the posted order went without the delivery phone: it held an
+  // email address, which API 1.18.0 refuses.
+  phoneWithheld?: true
 }
 
 export type GateOutcome = {
@@ -399,6 +405,12 @@ export async function createDraft(ctx: SendContext, input: CreateDraftInput): Pr
   // The row's own number and uuid, whatever the steps before built.
   const built = { payload: { ...prepared.payload, orderNumber, ...(uuid ? { uuid } : {}) } }
   if (!uuid) delete built.payload.uuid
+  // API 1.18.0 refuses a delivery phone holding an email address (a 422), so
+  // none is sent, the payload hook's included. prepared.phoneWithheld: the
+  // order's own phone was left out and the hook kept the contact as it was.
+  const contact = withoutEmailPhone(built.payload)
+  built.payload = contact.payload
+  const phoneWithheld = contact.withheld || !!prepared.phoneWithheld
   // API 1.2.0 refuses these with a 422; the payload hook's number included.
   const over = orderOverLimits(built.payload)
   if (over) {
@@ -483,6 +495,8 @@ export async function createDraft(ctx: SendContext, input: CreateDraftInput): Pr
     // Fingerprint of the address as prepared, before the payload hook.
     address_hash: prepared.addressHash,
     held_lines: held.length ? held : null,
+    // With the accepted order, so a run that dies later still tells the merchant.
+    phone_withheld: phoneWithheld,
     ...(row.block_reason === "held" ? { block_reason: null } : {}),
     ...((await ownsPendingNow(store, row.id)) ? confirmLease(row, counted, now) : {}),
   })
@@ -494,6 +508,7 @@ export async function createDraft(ctx: SendContext, input: CreateDraftInput): Pr
     blockReason: null,
     posted: true,
     sentLineNumbers,
+    ...(phoneWithheld ? { phoneWithheld: true as const } : {}),
   }
 }
 
@@ -553,7 +568,8 @@ export function adoptionClears(
   const block = row?.block_reason ?? null
   const keepBlock = !!block && KEPT_BLOCKS.has(block)
   const sendSide = !!attention && ((attention === block && !keepBlock) || SEND_ATTENTION.has(attention))
-  const kept = sendSide ? null : attention
+  // A notice (the phone one) is kept, but counts as no attention.
+  const kept = sendSide || (!!attention && NOTICE_ATTENTION.has(attention)) ? null : attention
   const cancellable = !ctx.orderCanceled && !ctx.noted && !row?.cancel_status && !FINISHED_ORDER_STATUSES.has(remote.status)
   const refund = block === "fully-refunded" && cancellable ? (kept ? "note" : "raise") : null
   return {
@@ -797,6 +813,9 @@ export async function confirm(
 
 type Timeline = { kind: string; message: string; data?: Record<string, unknown> }
 
+export const PHONE_WITHHELD_MESSAGE =
+  "The phone number contains an email address, so Print Trail did not receive a phone number. If the carrier must have a phone number, add the phone number to the order in Print Trail."
+
 const retryMessage = (what: string, deferral: Deferral | undefined) =>
   deferral?.refusal
     ? `${ACCESS_REFUSED[deferral.refusal]}, so Print Trail didn't ${what}; it will be retried once access is restored`
@@ -824,6 +843,9 @@ export async function recordOutcome(
   const events: PrintTrailEvent[] = []
   const update: Record<string, unknown> = { id: create.rowId }
   const eventData = { order_id: input.orderId, print_trail_order_id: create.rowId, pt_uuid: row?.pt_uuid ?? null }
+  // The phone notice, kept by a confirm or a retry while the phone is still
+  // withheld; replaced by any other code.
+  const keptNotice = row?.attention === PHONE_WITHHELD && row.phone_withheld ? PHONE_WITHHELD : null
 
   // The attempts as they were before this run's leases counted it.
   const prior = { attempts: uncount(row?.attempts, create.counted ?? []) }
@@ -851,7 +873,7 @@ export async function recordOutcome(
       return
     }
     const next = scheduleRetry(prior, action, now)
-    Object.assign(update, next, { last_error: confirmed?.detail ?? create.detail ?? null })
+    Object.assign(update, next, { attention: next.attention ?? keptNotice, last_error: confirmed?.detail ?? create.detail ?? null })
     if (next.attention) {
       timeline.push({ kind: "retry-capped", message: `Stopped retrying ${action} after ${next.attempts[action]} attempts` })
       events.push({ name: "print_trail.order.attention", data: { ...eventData, attention: next.attention } })
@@ -883,7 +905,7 @@ export async function recordOutcome(
     const attention = backOrderSkus.length && confirmed.pt
       ? remoteAttention({ confirmed_at: now, cancel_requested: row?.cancel_requested ?? null }, confirmed.pt)
       : null
-    Object.assign(update, { block_reason: null, attention, shortfall: null, last_error: null })
+    Object.assign(update, { block_reason: null, attention: attention ?? keptNotice, shortfall: null, last_error: null })
     timeline.push({ kind: "confirmed", message: "Confirmed with Print Trail" })
     for (const note of confirmed.notes ?? gate.notes ?? []) {
       timeline.push({ kind: "shipping-downgraded", message: note })
@@ -915,7 +937,7 @@ export async function recordOutcome(
   } else if (confirmed?.outcome === "stock") {
     update.shortfall = confirmed.shortfall as unknown as Record<string, unknown>
     retry("confirm")
-    update.attention ??= "stock-shortfall"
+    if (!update.attention || NOTICE_ATTENTION.has(update.attention as string)) update.attention = "stock-shortfall"
     timeline.push({
       kind: "stock-shortfall",
       message: `Print Trail is short of stock: ${(confirmed.shortfall ?? []).map((s) => `${s.sku} (${s.available}/${s.requested})`).join(", ")}`,
@@ -958,6 +980,37 @@ export async function recordOutcome(
     }
   }
 
+  // The order went to Print Trail without its phone (it held an email
+  // address). Read from the row, where the accepted post recorded it, so a
+  // run that died after its confirm (this run then skips a confirmed row)
+  // still tells. The timeline entry is written once per row; the
+  // phone-withheld notice is raised once, by the first send-path outcome
+  // that leaves no other attention (data.raised marks it), so a block or an
+  // access refusal holds it back instead of losing it. Never after a cancel,
+  // and never again once raised (an admin may have marked it as resolved). A
+  // refused send records nothing. A later post that sent a phone clears it.
+  // A Medusa cancel the send path found (its order.canceled may have been
+  // missed). Decided here: the phone notice below is never raised for it.
+  const canceled = create.outcome === "order-canceled" || gate.reason === "order-canceled"
+
+  if (row?.phone_withheld) {
+    const entries = await ctx.store.listPrintTrailOrderEvents({ print_trail_order_id: create.rowId, kind: PHONE_WITHHELD })
+    const raised = entries.some((e) => e.data?.raised !== false)
+    if (!raised) {
+      const attention = "attention" in update ? update.attention : (row?.attention ?? null)
+      const raiseNow = !attention && !row.cancel_status && !canceled
+      if (!entries.length || raiseNow) {
+        timeline.push({ kind: PHONE_WITHHELD, message: PHONE_WITHHELD_MESSAGE, data: { raised: raiseNow } })
+      }
+      if (raiseNow) {
+        update.attention = PHONE_WITHHELD
+        events.push({ name: "print_trail.order.attention", data: { ...eventData, attention: PHONE_WITHHELD } })
+      }
+    }
+  } else if (row?.attention === PHONE_WITHHELD && !update.attention) {
+    update.attention = null
+  }
+
   // A pending cancel, amend or refetch belongs to another flow: the send
   // outcome never clears or replaces it.
   if (!ownsPending(row)) {
@@ -965,9 +1018,8 @@ export async function recordOutcome(
     delete update.next_attempt_at
   }
 
-  // A Medusa cancel the send path found (its order.canceled may have been
-  // missed): queue the cancel of the draft posted earlier.
-  const canceled = create.outcome === "order-canceled" || gate.reason === "order-canceled"
+  // A Medusa cancel the send path found (canceled, above): queue the cancel
+  // of the draft posted earlier.
   // A row without a uuid too: a create that timed out may still have
   // reached Print Trail, and cancelRow looks it up by number.
   if (canceled && row && !row.cancel_status) {

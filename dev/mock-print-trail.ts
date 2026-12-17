@@ -437,8 +437,18 @@ export function startMockPrintTrail(opts: MockOptions = {}): Promise<MockPrintTr
   const teamInactive = (detail = TEAM_INACTIVE) =>
     ({ status: 403, body: { type: "http://www.w3.org/Protocols/rfc2616/rfc2616-sec10.html", title: "Forbidden", status: 403, detail } })
 
+  // API 1.18.0 refuses a delivery phone that contains "@" (not in legacy).
+  const phoneRefusal = (body: any) => {
+    const phone = body?.shippingDetails?.deliveryContact?.phone
+    if (state.legacy || typeof phone !== "string" || !phone.includes("@")) return null
+    return {
+      status: 422,
+      body: violations([{ property: "shippingDetails.deliveryContact.phone", message: "The phone number must not contain an email address." }]),
+    }
+  }
+
   const createOrder = (body: any) => {
-    const limited = overLimits(body, true)
+    const limited = overLimits(body, true) ?? phoneRefusal(body)
     if (limited) return limited
     if (state.teamInactive && !state.legacy) return teamInactive()
     const existing = body.uuid

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Installs a packed tarball into a new project with Medusa, as a store would,
-# and checks the package from there:
+# Installs a packed tarball into a new project that already has Medusa, as a
+# store would (Medusa first, then the plugin in a second npm install), and
+# checks the package from there:
 #   scripts/install-test.sh <tgz> <medusa version>
 # - that the project has that version of Medusa;
 # - its exports (scripts/check-exports.cjs);
@@ -25,8 +26,13 @@ trap 'rm -rf "$dir"' EXIT
 echo "Installing $(basename "$tgz") with Medusa $medusa in $dir"
 cd "$dir"
 npm init -y > /dev/null
+# Medusa first, then the plugin, as a store installs it: the plugin's peers
+# then resolve against what Medusa already installed (the dashboard's
+# @medusajs/ui and React), not the newest release of each. One install of
+# both would pick the newest @medusajs/ui for the peer, whatever Medusa pins.
 # No --legacy-peer-deps: a peer range a store can't satisfy fails here.
-npm install "$tgz" "@medusajs/framework@$medusa" "@medusajs/medusa@$medusa" typescript@5.9.3 @types/node@20 --no-audit --no-fund
+npm install "@medusajs/framework@$medusa" "@medusajs/medusa@$medusa" typescript@5.9.3 @types/node@20 --no-audit --no-fund
+npm install "$tgz" --no-audit --no-fund
 
 # The project has the Medusa it was asked for. (Read by path: the framework
 # doesn't export its package.json.)

@@ -284,6 +284,23 @@ describe("mock API 1.2.0 hardening", () => {
     await expect(client.createOrder(draft("B".repeat(256)))).resolves.toMatchObject({ status: "draft" })
   })
 
+  it("refuses a phone that holds an email address with a violation, as API 1.18.0 does", async () => {
+    const withPhone = (orderNumber: string, phone: string) => ({
+      ...draft(orderNumber),
+      shippingDetails: { deliveryContact: { firstName: "Ada", phone } },
+    })
+    const refused = await caught(client.createOrder(withPhone("ORD-P1", " ada@example.com ")))
+    expect(refused.status).toBe(422)
+    expect(refused.violations).toEqual([
+      { property: "shippingDetails.deliveryContact.phone", message: "The phone number must not contain an email address." },
+    ])
+    expect(mock.state.orders.size).toBe(0)
+    await expect(client.createOrder(withPhone("ORD-P2", "01234 567890 ext 12"))).resolves.toMatchObject({ status: "draft" })
+    // Legacy took them.
+    mock.state.legacy = true
+    await expect(client.createOrder(withPhone("ORD-P3", "ada@example.com"))).resolves.toMatchObject({ status: "draft" })
+  })
+
   it("applies the webhook URL rules, allowing local URLs by default", async () => {
     await expect(client.registerWebhook("http://localhost:9000/hooks/print-trail")).resolves.toMatchObject({ secret: "mock-secret" })
     const long = await caught(client.registerWebhook(`https://shop.example.com/${"a".repeat(200)}`))

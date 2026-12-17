@@ -255,6 +255,42 @@ describe("dismissing attention", () => {
     expect(view([row({ attention: "dispatch-mismatch" })]).rows[0].actions.dismiss).toBe(true)
   })
 
+  it("hides the withheld phone once the order is cancelled, finished or dispatched, or the notice was marked as resolved", () => {
+    for (const cancel_status of ["requested", "awaiting", "cancelled"] as const) {
+      expect(view([row({ phone_withheld: true, cancel_status })]).rows[0].phone_withheld).toBe(false)
+    }
+    // A cancel that didn't stop the order: it may still ship.
+    for (const cancel_status of ["too-late", "refused", "failed", "not-sent"] as const) {
+      expect(view([row({ phone_withheld: true, cancel_status })]).rows[0].phone_withheld).toBe(true)
+    }
+    expect(view([row({ phone_withheld: true, status: "cancelled" })]).rows[0].phone_withheld).toBe(false)
+    expect(view([row({ phone_withheld: true, status: "complete" })]).rows[0].phone_withheld).toBe(false)
+    expect(view([row({ phone_withheld: true, fulfilments: [fulfilment("dispatched")] })]).rows[0].phone_withheld).toBe(false)
+    expect(view([row({ phone_withheld: true, fulfilments: [fulfilment("dispatched"), fulfilment("processing")] })]).rows[0].phone_withheld).toBe(true)
+    const dismissed = {
+      id: "ev_1",
+      created_at: "2026-10-19T11:00:00Z",
+      kind: "attention-dismissed",
+      message: "Marked as resolved from the admin (phone-withheld).",
+      print_trail_order_id: "ptord_1",
+      data: { attention: "phone-withheld" },
+    }
+    expect(view([row({ phone_withheld: true })], { events: [dismissed] }).rows[0].phone_withheld).toBe(false)
+    expect(view([row({ phone_withheld: true })], { events: [{ ...dismissed, print_trail_order_id: "ptord_2" }] }).rows[0].phone_withheld).toBe(true)
+  })
+
+  it("shows the withheld phone whatever the attention code", () => {
+    expect(view([row({ attention: "pt-holding", phone_withheld: true })]).rows[0]).toMatchObject({ attention: "pt-holding", phone_withheld: true })
+    expect(view([row({ attention: null, phone_withheld: true })]).rows[0].phone_withheld).toBe(true)
+    expect(view([row({})]).rows[0].phone_withheld).toBe(false)
+  })
+
+  it("dismisses the phone notice, which nothing else clears", () => {
+    expect(canDismiss("phone-withheld")).toBe(true)
+    expect(dismissColumns(row({ attention: "phone-withheld" }), "phone-withheld")).toEqual({ attention: null })
+    expect(view([row({ attention: "phone-withheld" })]).rows[0].actions.dismiss).toBe(true)
+  })
+
   it("dismisses Print Trail's final codes", () => {
     for (const code of ["pt-returned", "pt-fulfilment-returned", "pt-partial", "pt-fulfilment-failed"]) {
       expect(canDismiss(code)).toBe(true)

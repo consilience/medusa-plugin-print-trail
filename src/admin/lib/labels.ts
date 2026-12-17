@@ -44,6 +44,7 @@ const ATTENTION_CODES = new Set([
   "return-before-dispatch",
   "no-pt-shipping-method",
   "pt-pre-order-inactive",
+  "phone-withheld",
 ])
 
 const BLOCK_CODES = new Set([

@@ -33,7 +33,7 @@ const ATTENTION = [
   "dispatch-mismatch", "medusa-fulfilment-failed", "medusa-complete-failed", "complete-manually", "dispatched-after-cancel",
   "reconcile-failed", "stock-shortfall", "cancel-failed", "cancel-too-late",
   "amend-refused", "amend-diverged", "amend-unsent-items", "refunded-not-cancelled", "return-before-dispatch",
-  "no-pt-shipping-method", "pt-pre-order-inactive",
+  "no-pt-shipping-method", "pt-pre-order-inactive", "phone-withheld",
   // A blocked send sets the block reason as its attention too.
   "unmatched-skus", "order-number-taken", "conflict", "auth-failed", "channel-inactive", "rejected-422", "address-incomplete",
   "shipping-method-unavailable", "invalid", "not-confirmable", "not-fulfillable", "pt-errors", "missing-lines",

@@ -1,6 +1,6 @@
 import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
 import { createStep, StepResponse } from "@medusajs/framework/workflows-sdk"
-import { mergePayloadOverride, type PreparedPayload } from "../../lib/hooks"
+import { applyPayloadOverride, type PreparedPayload } from "../../lib/hooks"
 import type { GraphOrder, SelectedLine } from "../../lib/lines"
 import type { SendTarget } from "../../lib/order-scope"
 import { createDraft, type CreateOutcome } from "../../lib/send-flow"
@@ -40,11 +40,11 @@ export const createPrintTrailDraftStep = createStep(
     }
     let prepared = input.prepared ?? undefined
     if (prepared?.ok) {
-      const merged = mergePayloadOverride(prepared.payload, input.payloadOverride)
+      const merged = applyPayloadOverride(prepared, input.payloadOverride)
       if (merged.warning) {
         container.resolve(ContainerRegistrationKeys.LOGGER).warn(`Print Trail: order ${input.order.id}: ${merged.warning}`)
       }
-      prepared = { ...prepared, payload: merged.payload }
+      prepared = merged.prepared
     }
     const ctx = await buildSendContext(container)
     return new StepResponse(

@@ -1,4 +1,5 @@
 import { PrintTrailApiError, type AccessRefusal } from "../modules/printTrail/client/errors"
+import { NOTICE_ATTENTION } from "./sync-decisions"
 
 export type RetryAction = "send" | "confirm" | "cancel" | "amend" | "refetch"
 
@@ -63,12 +64,12 @@ export function deferralFor(e: unknown): Deferral | null {
   return null
 }
 
-// The attention a deferral writes: its refusal, but only over no attention
-// or an earlier refusal. Attention another flow raised (a capped retry, a
+// The attention a deferral writes: its refusal, but only over no attention,
+// a notice (the phone one) or an earlier refusal. Attention another flow raised (a capped retry, a
 // shortfall, a missing order) is never overwritten; null: write nothing.
 export function refusalAttention(current: string | null | undefined, refusal: AccessRefusal | null): AccessRefusal | null {
   if (!refusal) return null
-  return !current || ACCESS_ATTENTION.has(current) ? refusal : null
+  return !current || ACCESS_ATTENTION.has(current) || NOTICE_ATTENTION.has(current) ? refusal : null
 }
 
 // The pending action again, its count as it was before this run's lease

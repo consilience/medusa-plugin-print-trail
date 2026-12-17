@@ -125,6 +125,12 @@ const RowBlock = ({ row, view, m }: { row: OrderRowView; view: OrderView; m: Mut
         </div>
       )}
 
+      {row.phone_withheld && row.attention !== "phone-withheld" && (
+        <Text size="small" leading="compact" className="text-ui-fg-subtle">
+          {t("order.phoneWithheld")}
+        </Text>
+      )}
+
       {row.pending_action && (
         <Text size="small" leading="compact" className="text-ui-fg-subtle">
           {row.next_attempt_at

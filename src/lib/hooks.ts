@@ -2,13 +2,13 @@ import type { PrintTrailPluginOptions } from "../config"
 import type { PtCreateOrderRequest } from "../modules/printTrail/client/types"
 import type { GraphOrder, SelectedLine } from "./lines"
 import { addressFingerprint } from "./order-scope"
-import { buildCreatePayload } from "./payload"
+import { buildCreatePayload, phoneHoldsEmail } from "./payload"
 
 // The send workflow's orderNumber and payload hooks: what a store's handler
 // may change, and the fallbacks when it returns something unusable.
 
 export type PreparedPayload =
-  | { ok: true; payload: PtCreateOrderRequest; addressHash: string }
+  | { ok: true; payload: PtCreateOrderRequest; addressHash: string; phoneWithheld?: true }
   | { ok: false; reason: "address-incomplete" | "no-pt-lines"; detail: string }
 
 export function preparePayload(input: {
@@ -33,7 +33,12 @@ export function preparePayload(input: {
   }
   // Fingerprinted before the payload hook, so a hook that rewrites the
   // address doesn't look like an address change.
-  return { ok: true, payload: built.payload, addressHash: addressFingerprint(built.payload.shippingDetails) }
+  return {
+    ok: true,
+    payload: built.payload,
+    addressHash: addressFingerprint(built.payload.shippingDetails),
+    ...(built.phoneWithheld ? { phoneWithheld: true as const } : {}),
+  }
 }
 
 const MAX_ORDER_NUMBER = 100
@@ -66,6 +71,25 @@ export function acceptOrderNumber(
     }
   }
   return { orderNumber: value }
+}
+
+// The prepared payload with the payload hook's result merged in. A phone
+// withheld from the order stays withheld unless the hook sent its own usable
+// phone (a non-empty one without "@") or removed the delivery contact; a
+// hook that changed only other contact fields leaves it withheld.
+export function applyPayloadOverride(
+  prepared: Extract<PreparedPayload, { ok: true }>,
+  override: unknown
+): { prepared: Extract<PreparedPayload, { ok: true }>; warning?: string } {
+  const merged = mergePayloadOverride(prepared.payload, override)
+  const { phoneWithheld, ...rest } = prepared
+  const contact = merged.payload.shippingDetails?.deliveryContact
+  const phone = typeof contact?.phone === "string" ? contact.phone.trim() : ""
+  const replaced = !contact || (!!phone && !phoneHoldsEmail(phone))
+  return {
+    prepared: { ...rest, payload: merged.payload, ...(phoneWithheld && !replaced ? { phoneWithheld } : {}) },
+    ...(merged.warning ? { warning: merged.warning } : {}),
+  }
 }
 
 const HOOK_FIELDS = ["shippingDetails", "purchaseOrder", "printTrailOrderNumber", "orderUrl"] as const

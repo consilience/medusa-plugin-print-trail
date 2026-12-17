@@ -9,6 +9,8 @@ import {
   attentionCode,
   DISMISSABLE_REMOTE_ATTENTION,
   FINAL_REMOTE_ATTENTION,
+  FINISHED_ORDER_STATUSES,
+  PHONE_WITHHELD,
   readDismissed,
   snapshotAttentionKeys,
   writeDismissed,
@@ -89,6 +91,7 @@ const DISMISSABLE = new Set([
   "no-pt-shipping-method",
   "dispatched-after-cancel",
   "reconcile-failed",
+  PHONE_WITHHELD,
 ])
 
 export function canDismiss(code: string | null | undefined): boolean {
@@ -118,6 +121,20 @@ export function dismissColumns(
   const group = FINAL_REMOTE_ATTENTION.has(code) ? FINAL_REMOTE_ATTENTION : new Set([code])
   const keys = snapshotAttentionKeys(row).filter((k) => group.has(attentionCode(k)))
   return { attention: null, dismissed_attention: writeDismissed(row.pt_uuid, [...readDismissed(row), ...keys]) }
+}
+
+// The order widget's line about a withheld phone: while the last accepted
+// post went without it and it can still matter to a carrier. Not once the
+// order is cancelled (asked, waiting or done; a cancel that was too late,
+// refused, failed or had nothing to cancel may still ship), finished at Print Trail or every
+// parcel dispatched, nor once an admin marked the notice as resolved. The
+// row keeps the fact either way: it records what Print Trail received.
+const STOPPING_CANCEL = new Set(["requested", "awaiting", "cancelled"])
+
+export function showsWithheldPhone(row: PrintTrailOrderRow, fulfilments: FulfilmentView[], resolved: boolean): boolean {
+  if (row.phone_withheld !== true || resolved || (row.cancel_status && STOPPING_CANCEL.has(row.cancel_status))) return false
+  if (FINISHED_ORDER_STATUSES.has(String(row.status ?? ""))) return false
+  return !(fulfilments.length > 0 && fulfilments.every((f) => f.status === "dispatched"))
 }
 
 export type RetryReset = { kind: "capped"; action: RetryAction } | { kind: "send-attempts" }
@@ -220,6 +237,12 @@ export function buildOrderView(input: {
   const reissuedOf = new Set(rows.flatMap((r) => (r.source_ref?.startsWith("reissue:") ? [Number(r.source_ref.slice(8))] : [])))
   const linkOf = (r: PrintTrailOrderRow) => printTrailAppUrl(options, teamCode, r.pt_uuid)
 
+  // Rows whose phone notice an admin marked as resolved.
+  const phoneResolved = new Set(
+    input.events.flatMap((e) =>
+      e.kind === "attention-dismissed" && e.data?.attention === PHONE_WITHHELD && e.print_trail_order_id ? [e.print_trail_order_id] : []
+    )
+  )
   const rowViews: OrderRowView[] = rows.map((r) => {
     const fulfilments = fulfilmentRows(r.fulfilments)
     const started = startedFulfilments(r)
@@ -242,6 +265,7 @@ export function buildOrderView(input: {
       next_attempt_at: iso(r.next_attempt_at),
       cancel_status: r.cancel_status ?? null,
       held_lines: heldCount(r.held_lines),
+      phone_withheld: showsWithheldPhone(r, fulfilments, phoneResolved.has(r.id)),
       fulfilments,
       cancel_warning: warn ? started : null,
       actions: {

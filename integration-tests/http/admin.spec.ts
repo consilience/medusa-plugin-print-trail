@@ -201,6 +201,39 @@ medusaIntegrationTestRunner({
       expect(await current()).toEqual({ attention: "pt-returned", dismissed_attention: null })
     })
 
+    it("[API 1.18.0] a phone that holds an email address is not sent; the order goes through and is flagged until dismissed", async () => {
+      const { orderId, displayId } = await placeOrder(api, seed, [{ variantId: seed.variants.pt, quantity: 1 }], {
+        address: { phone: "ada@example.com" },
+      })
+      // The notice is written with the send's outcome, after the confirm.
+      await waitFor(async () => {
+        const r = await rowFor(container(), orderId)
+        return r?.confirmed_at && r.attention === "phone-withheld" ? r : undefined
+      }, { what: "a confirmed row with the phone notice" })
+      const row = await rowFor(container(), orderId)
+      const sent = requests(mock(), "POST", /\/orders$/).filter((r) => r.body.orderNumber === `${HARNESS.prefix}${displayId}`)
+      expect(sent.length).toBeGreaterThan(0)
+      for (const s of sent) {
+        expect(s.body.shippingDetails.deliveryContact).not.toHaveProperty("phone")
+        expect(s.body.shippingDetails.deliveryContact.firstName).toBe("Ada")
+      }
+      expect(row).toMatchObject({ attention: "phone-withheld", phone_withheld: true })
+      expect((await eventsFor(container(), orderId)).filter((e) => e.kind === "phone-withheld")).toHaveLength(1)
+
+      const { data: view } = await get(`/orders/${orderId}`)
+      expect(view.rows[0]).toMatchObject({ attention: "phone-withheld", phone_withheld: true, actions: { dismiss: true } })
+      expect((await get("/attention")).data.rows.find((r: any) => r.order_id === orderId)).toMatchObject({
+        attention: "phone-withheld",
+        dismissable: true,
+      })
+
+      const { data: dismissed } = await post(`/orders/${orderId}/dismiss`, { print_trail_order_id: row.id, attention: "phone-withheld" })
+      expect(dismissed.status).toBe("dismissed")
+      await post(`/orders/${orderId}/refresh`)
+      expect((await rowFor(container(), orderId)).attention).toBeNull()
+      expect((await get("/attention")).data.rows.find((r: any) => r.order_id === orderId)).toBeUndefined()
+    })
+
     it("the rate-card guard rejects a bad card", async () => {
       const descending = {
         method: "tracked",

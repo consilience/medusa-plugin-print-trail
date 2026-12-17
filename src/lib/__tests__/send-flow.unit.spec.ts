@@ -1,9 +1,11 @@
 import { startMockPrintTrail, type MockPrintTrail } from "../../../dev/mock-print-trail"
 import { resolvePluginOptions } from "../../config"
 import { PrintTrailClient } from "../../modules/printTrail/client/client"
-import { preparePayload } from "../hooks"
+import { dismissColumns } from "../admin/order-view"
+import { applyPayloadOverride, preparePayload } from "../hooks"
 import type { GraphOrder, ScopedLine, SelectedLine } from "../lines"
 import { printTrailOrderNumber } from "../order-number"
+import { recordAddressChange } from "../order-change-flow"
 import { resolveSendTarget, scopedLines } from "../order-scope"
 import {
   adoptionClears,
@@ -17,6 +19,7 @@ import {
   type SendStore,
 } from "../send-flow"
 import { memoryPreOrderSeen } from "../pre-order"
+import { refusalAttention } from "../retry"
 import { awaitingPaymentRows, dueRows } from "../sweep"
 
 const TOKEN = "flow-token"
@@ -1335,5 +1338,302 @@ describe("attention from the confirm response", () => {
     expect(confirmed?.outcome).toBe("confirmed")
     expect(row?.attention).toBeNull()
     expect(events.map((e) => e.name)).not.toContain("print_trail.order.attention")
+  })
+})
+
+// API 1.18.0 refuses a deliveryContact.phone that contains "@" (an email
+// address typed in the phone field) with a 422, and so does the mock. The
+// order goes without the phone, and the merchant is told once per row.
+describe("a phone that holds an email address", () => {
+  const MESSAGE =
+    "The phone number contains an email address, so Print Trail did not receive a phone number. If the carrier must have a phone number, add the phone number to the order in Print Trail."
+  const withPhone = (phone: string | null, over: Partial<GraphOrder> = {}) => order({ shipping_address: { ...address, phone }, ...over })
+  const notices = () => store.events.filter((e) => e.kind === "phone-withheld")
+  const contact = (i: number) => posts()[i].body.shippingDetails.deliveryContact
+  const paid = { payment_collections: [{ captured_amount: 10, refunded_amount: 0 }] }
+
+  it("sends the order without the phone and tells the merchant once", async () => {
+    const { create, confirmed, row, events } = await send(withPhone(" ada@example.com "), [line("978-A")])
+    expect(create.outcome).toBe("draft")
+    expect(confirmed?.outcome).toBe("confirmed")
+    expect(contact(0)).toEqual({ firstName: "Ada", lastName: "Lovelace", email: "ada@example.com" })
+    expect(row?.attention).toBe("phone-withheld")
+    expect(notices()).toEqual([expect.objectContaining({ print_trail_order_id: row!.id, message: MESSAGE })])
+    expect(events).toContainEqual({ name: "print_trail.order.attention", data: expect.objectContaining({ attention: "phone-withheld" }) })
+  })
+
+  it("sends a phone without an email address unchanged and raises no notice", async () => {
+    const { confirmed, row, events } = await send(withPhone("01234 567890 ext 12"), [line("978-A")])
+    expect(confirmed?.outcome).toBe("confirmed")
+    expect(contact(0).phone).toBe("01234 567890 ext 12")
+    expect(row?.attention).toBeNull()
+    expect(notices()).toEqual([])
+    expect(events.map((e) => e.name)).not.toContain("print_trail.order.attention")
+  })
+
+  it("raises no notice when Print Trail refuses the send", async () => {
+    mock.fail(/\/orders$/, 422, {
+      type: "about:blank",
+      status: 422,
+      title: "Validation errors",
+      violations: [{ property: "orderNumber", message: "The orderNumber field is invalid." }],
+    })
+    const { create, row } = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(create).toMatchObject({ outcome: "blocked", posted: false })
+    expect(row?.attention).toBe("rejected-422")
+    expect(notices()).toEqual([])
+  })
+
+  it("keeps the notice when the draft is confirmed later, and a re-send doesn't raise it again", async () => {
+    ctx.options = { ...ctx.options, confirmOn: "payment.captured" }
+    const waiting = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(waiting.gate.reason).toBe("awaiting-payment")
+    expect(waiting.row?.attention).toBe("phone-withheld")
+
+    const confirmed = await send(withPhone("ada@example.com", paid), [line("978-A")])
+    expect(confirmed.confirmed?.outcome).toBe("confirmed")
+    expect(posts()).toHaveLength(2)
+    expect(contact(1)).not.toHaveProperty("phone")
+    expect(confirmed.row?.attention).toBe("phone-withheld")
+    expect(notices()).toHaveLength(1)
+  })
+
+  it("a re-send after the notice is dismissed doesn't raise it again", async () => {
+    ctx.options = { ...ctx.options, confirmOn: "payment.captured" }
+    const first = await send(withPhone("ada@example.com"), [line("978-A")])
+    const cleared = dismissColumns(store.rows.find((r) => r.id === first.row!.id)!, "phone-withheld")
+    expect(cleared).toEqual({ attention: null })
+    await store.updatePrintTrailOrders({ id: first.row!.id, ...cleared })
+
+    const again = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(again.create.posted).toBe(true)
+    expect(contact(1)).not.toHaveProperty("phone")
+    expect(again.row?.attention).toBeNull()
+    expect(notices()).toHaveLength(1)
+  })
+
+  it("an address change re-posts the draft without the phone", async () => {
+    ctx.options = { ...ctx.options, confirmOn: "payment.captured" }
+    await send(withPhone("01234 567890"), [line("978-A")])
+    const moved = order({ shipping_address: { ...address, address_1: "2 New St", phone: "ada@example.com" } })
+    const change = await recordAddressChange({ store: store as never, options: ctx.options, teamCode: null }, store.rows, moved)
+    expect(change.resend).toEqual([1])
+
+    const again = await send(moved, [line("978-A")])
+    expect(posts()[1].body.shippingDetails.postalAddress.address1).toBe("2 New St")
+    expect(contact(1)).not.toHaveProperty("phone")
+    expect(again.row?.attention).toBe("phone-withheld")
+    expect(notices()).toHaveLength(1)
+  })
+
+  it("resend as a new order sends no phone and tells the merchant once on the new order", async () => {
+    const all = [scoped("978-A")]
+    const first = await sendTo(withPhone("ada@example.com"), all)
+    await store.updatePrintTrailOrders({ id: first.row!.id, status: "cancelled", attention: "pt-cancelled" })
+    const { row, confirmed } = await sendTo(withPhone("ada@example.com"), all, { reissue_of: 1 })
+    expect(confirmed?.outcome).toBe("confirmed")
+    expect(row).toMatchObject({ sequence: 2, source_ref: "reissue:1", attention: "phone-withheld" })
+    expect(contact(1)).not.toHaveProperty("phone")
+    expect(notices().map((e) => e.print_trail_order_id)).toEqual([first.row!.id, row!.id])
+  })
+
+  it("withholds a phone with an email address that the payload hook put in", async () => {
+    const o = order()
+    const prepared = preparePayload({ order: o, lines: [line("978-A")], orderNumber: "ORD-1001", options: ctx.options })
+    if (!prepared.ok) throw new Error("not prepared")
+    const merged = applyPayloadOverride(prepared, {
+      shippingDetails: { ...prepared.payload.shippingDetails, deliveryContact: { firstName: "Ada", phone: " desk@example.com " } },
+    })
+    const { row } = await send(o, [line("978-A")], 1, { prepared: merged.prepared })
+    expect(contact(0)).toEqual({ firstName: "Ada" })
+    expect(row?.attention).toBe("phone-withheld")
+  })
+
+  it("raises no notice when the payload hook replaces the withheld phone", async () => {
+    const o = withPhone("ada@example.com")
+    const prepared = preparePayload({ order: o, lines: [line("978-A")], orderNumber: "ORD-1001", options: ctx.options })
+    if (!prepared.ok) throw new Error("not prepared")
+    const merged = applyPayloadOverride(prepared, {
+      shippingDetails: { ...prepared.payload.shippingDetails, deliveryContact: { firstName: "Ada", phone: "01234 567890" } },
+    })
+    const { row } = await send(o, [line("978-A")], 1, { prepared: merged.prepared })
+    expect(contact(0).phone).toBe("01234 567890")
+    expect(row?.attention).toBeNull()
+    expect(notices()).toEqual([])
+  })
+
+  it("keeps the withheld phone when the payload hook changes other contact fields, and drops it only for the hook's own phone or no contact", async () => {
+    const o = withPhone("ada@example.com")
+    const prepared = preparePayload({ order: o, lines: [line("978-A")], orderNumber: "ORD-1001", options: ctx.options })
+    if (!prepared.ok) throw new Error("not prepared")
+    expect(prepared.phoneWithheld).toBe(true)
+    const details = prepared.payload.shippingDetails!
+    const withContact = (deliveryContact: unknown) => applyPayloadOverride(prepared, { shippingDetails: { ...details, deliveryContact } })
+    // Another field changed: the order's phone is still withheld.
+    expect(withContact({ ...details.deliveryContact, email: "desk@example.com" }).prepared.phoneWithheld).toBe(true)
+    expect(withContact({ firstName: "Ada" }).prepared.phoneWithheld).toBe(true)
+    expect(applyPayloadOverride(prepared, { purchaseOrder: "PO-1" }).prepared.phoneWithheld).toBe(true)
+    // The hook's phone holds an email address too: stripped, still withheld.
+    expect(withContact({ firstName: "Ada", phone: "desk@example.com" }).prepared.phoneWithheld).toBe(true)
+    // The hook's own usable phone, or no contact at all: nothing withheld.
+    expect(withContact({ firstName: "Ada", phone: "01234 567890" }).prepared.phoneWithheld).toBeUndefined()
+    expect(withContact(undefined).prepared.phoneWithheld).toBeUndefined()
+    expect(applyPayloadOverride(prepared, { shippingDetails: { postalAddress: details.postalAddress } }).prepared.phoneWithheld).toBeUndefined()
+
+    const { row } = await send(o, [line("978-A")], 1, { prepared: withContact({ firstName: "Ada" }).prepared })
+    expect(contact(0)).toEqual({ firstName: "Ada" })
+    expect(row).toMatchObject({ attention: "phone-withheld", phone_withheld: true })
+  })
+
+  it("records the withheld phone with the accepted order, so a run that dies before its outcome still tells the merchant", async () => {
+    const o = withPhone("ada@example.com")
+    const create = await createDraft(ctx, { order: o, lines: [line("978-A")], sequence: 1 })
+    expect(store.rows[0]).toMatchObject({ phone_withheld: true, pt_uuid: create.pt!.uuid })
+    const gate = await checkGate(ctx, o, create)
+    await confirm(ctx, { rowId: create.rowId!, pt: create.pt!, body: gate.body!, methodByLine: create.methodByLine })
+    // The process dies here: the outcome is never recorded.
+    expect(notices()).toEqual([])
+
+    const again = await send(o, [line("978-A")])
+    expect(again.create.outcome).toBe("skip-confirmed")
+    expect(again.row?.attention).toBe("phone-withheld")
+    expect(notices()).toHaveLength(1)
+  })
+
+  it("keeps the notice through transient confirm failures", async () => {
+    const down = () => mock.fail(/\/confirm$/, 503, { message: "down" }, 99)
+    const first = await send(withPhone("ada@example.com"), [line("978-A")], 1, { beforeConfirm: down })
+    expect(first.confirmed?.outcome).toBe("transient")
+    expect(first.row?.attention).toBe("phone-withheld")
+    const second = await send(withPhone("ada@example.com"), [line("978-A")], 1, { beforeConfirm: down })
+    expect(second.confirmed?.outcome).toBe("transient")
+    expect(second.row).toMatchObject({ attention: "phone-withheld", phone_withheld: true, pending_action: "confirm" })
+    expect(notices()).toHaveLength(1)
+  })
+
+  it("a later post with a usable phone clears the withheld phone and its notice", async () => {
+    ctx.options = { ...ctx.options, confirmOn: "payment.captured" }
+    const first = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(first.row).toMatchObject({ attention: "phone-withheld", phone_withheld: true })
+    const fixed = await send(withPhone("01234 567890"), [line("978-A")])
+    expect(contact(1).phone).toBe("01234 567890")
+    expect(fixed.row).toMatchObject({ attention: null, phone_withheld: false })
+  })
+
+  it("keeps the withheld phone on the row when another code replaces the notice", async () => {
+    const { row } = await send(withPhone("ada@example.com"), [line("978-A")], 1, {
+      beforeConfirm: () => mock.fail(/\/confirm$/, 422, { type: "about:blank", status: 422, title: "Unprocessable Entity", detail: "Invalid." }),
+    })
+    expect(row?.attention).not.toBe("phone-withheld")
+    expect(row?.phone_withheld).toBe(true)
+  })
+
+  it("a block at confirm holds the notice back until a later send leaves no other attention", async () => {
+    const { confirmed, row } = await send(withPhone("ada@example.com"), [line("978-A")], 1, {
+      beforeConfirm: () => mock.fail(/\/confirm$/, 422, { type: "about:blank", status: 422, title: "Unprocessable Entity", detail: "Invalid." }),
+    })
+    expect(confirmed?.outcome).not.toBe("confirmed")
+    expect(row?.attention).not.toBe("phone-withheld")
+    expect(row?.attention).toBeTruthy()
+    expect(notices()).toEqual([expect.objectContaining({ data: { raised: false } })])
+
+    // The Resend confirms: the block is gone, so the notice is raised now, once.
+    const again = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(again.confirmed?.outcome).toBe("confirmed")
+    expect(again.row?.attention).toBe("phone-withheld")
+    expect(again.events).toContainEqual({ name: "print_trail.order.attention", data: expect.objectContaining({ attention: "phone-withheld" }) })
+    expect(notices().map((e) => (e.data as { raised: boolean }).raised)).toEqual([false, true])
+    const third = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(third.create.outcome).toBe("skip-confirmed")
+    expect(notices()).toHaveLength(2)
+  })
+
+  it("raises the notice once an access refusal at confirm has cleared", async () => {
+    const unauthorised = { type: "about:blank", title: "Unauthorized", status: 401, detail: "Unauthenticated." }
+    const first = await send(withPhone("ada@example.com"), [line("978-A")], 1, {
+      beforeConfirm: () => mock.fail(/\/confirm$/, 401, unauthorised, 1),
+    })
+    expect(first.row?.attention).toBe("auth-failed")
+    const second = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(second.confirmed?.outcome).toBe("confirmed")
+    expect(second.row?.attention).toBe("phone-withheld")
+  })
+
+  it("never raises the notice when the send finds the order cancelled after posting the draft", async () => {
+    ctx.reloadGateState = async () => ({
+      status: "canceled",
+      canceled_at: "2026-10-18T12:00:01Z",
+      payment_collections: [{ captured_amount: 0, refunded_amount: 0 }],
+    })
+    const { gate, row, events } = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(gate).toMatchObject({ ok: false, reason: "order-canceled" })
+    expect(row).toMatchObject({ phone_withheld: true, cancel_status: "requested" })
+    expect(row?.attention ?? null).toBeNull()
+    expect(notices().filter((e) => (e.data as { raised?: boolean } | null)?.raised !== false)).toEqual([])
+    expect(events.map((e) => e.name)).not.toContain("print_trail.order.attention")
+  })
+
+  it("never raises a held-back notice once the order is cancelled in Medusa", async () => {
+    const unauthorised = { type: "about:blank", title: "Unauthorized", status: 401, detail: "Unauthenticated." }
+    const first = await send(withPhone("ada@example.com"), [line("978-A")], 1, {
+      beforeConfirm: () => mock.fail(/\/confirm$/, 401, unauthorised, 1),
+    })
+    expect(first.row?.attention).toBe("auth-failed")
+    const cancelled = await send(withPhone("ada@example.com", { canceled_at: "2026-10-18T12:30:00Z" }), [line("978-A")])
+    expect(cancelled.create.outcome).toBe("order-canceled")
+    expect(cancelled.row).toMatchObject({ cancel_status: "requested", attention: null })
+    expect(notices().filter((e) => (e.data as { raised?: boolean } | null)?.raised !== false)).toEqual([])
+  })
+
+  it("never raises a notice that was dismissed", async () => {
+    ctx.options = { ...ctx.options, confirmOn: "payment.captured" }
+    const first = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(first.row?.attention).toBe("phone-withheld")
+    await store.updatePrintTrailOrders({ id: first.row!.id, ...dismissColumns(store.rows[0], "phone-withheld") })
+    const again = await send(withPhone("ada@example.com", paid), [line("978-A")])
+    expect(again.confirmed?.outcome).toBe("confirmed")
+    expect(again.row?.attention).toBeNull()
+    expect(notices()).toHaveLength(1)
+  })
+
+  it("a confirm after a post with a usable phone clears the notice", async () => {
+    ctx.options = { ...ctx.options, confirmOn: "payment.captured" }
+    const waiting = await send(withPhone("ada@example.com"), [line("978-A")])
+    expect(waiting.row?.attention).toBe("phone-withheld")
+    const confirmed = await send(withPhone("01234 567890", paid), [line("978-A")])
+    expect(confirmed.confirmed?.outcome).toBe("confirmed")
+    expect(confirmed.row).toMatchObject({ attention: null, phone_withheld: false })
+  })
+
+  it("a stock shortfall at confirm replaces the notice", async () => {
+    ctx.options = { ...ctx.options, confirmOn: "payment.captured" }
+    const waiting = await send(withPhone("ada@example.com"), [line("978-B", 2)])
+    expect(waiting.row?.attention).toBe("phone-withheld")
+    const short = await send(withPhone("ada@example.com", paid), [line("978-B", 2)])
+    expect(short.confirmed?.outcome).toBe("stock")
+    expect(short.row).toMatchObject({ attention: "stock-shortfall", phone_withheld: true })
+  })
+
+  it("gives way to an access refusal, and to a full refund found when adopting", () => {
+    expect(refusalAttention("phone-withheld", "auth-failed")).toBe("auth-failed")
+    expect(refusalAttention("unmatched-skus", "auth-failed")).toBeNull()
+    const remote = { uuid: "u", status: "queued" } as never
+    const refunded = {
+      id: "r",
+      order_id: "o",
+      sequence: 1,
+      pt_order_number: "ORD-1",
+      block_reason: "fully-refunded",
+      attention: "phone-withheld",
+      last_error: "x",
+    } as PrintTrailOrderRow
+    const raised = adoptionClears(refunded, remote, { orderCanceled: false, noted: false })
+    expect(raised.refund).toBe("raise")
+    expect(raised.columns).toMatchObject({ attention: "refunded-not-cancelled", last_error: null })
+    // Nothing else to raise: the notice stays, and the error goes.
+    const kept = adoptionClears({ ...refunded, block_reason: null }, remote, { orderCanceled: false, noted: false })
+    expect(kept.refund).toBeNull()
+    expect(kept.columns).not.toHaveProperty("attention")
+    expect(kept.columns).toMatchObject({ last_error: null })
   })
 })

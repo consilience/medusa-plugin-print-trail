@@ -331,6 +331,13 @@ describe("stale attention", () => {
     }
   })
 
+  it("a cancel clears the phone notice", async () => {
+    const row = await asked({ orderNumber: "ORD-PHONE" })
+    await store.updatePrintTrailOrders({ id: row.id, attention: "phone-withheld" })
+    await cancelRow(ctx, store.row(row.id))
+    expect(store.row(row.id)).toMatchObject({ cancel_status: "cancelled", attention: null })
+  })
+
   it("keeps attention a cancel doesn't settle", async () => {
     const row = await asked()
     await store.updatePrintTrailOrders({ id: row.id, attention: "dispatch-mismatch" })

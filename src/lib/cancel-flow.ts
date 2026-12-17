@@ -13,6 +13,7 @@ import {
 } from "./cancel-decisions"
 import { ACCESS_ATTENTION, clearRetry, deferralFor, deferRetry, refusalAttention, RETRY_CAPS, RETRY_DELAY_MS, scheduleRetry, zeroAttempts, type Deferral } from "./retry"
 import { snapshotFields, type PrintTrailEvent, type PrintTrailOrderRow, type SendStore } from "./send-flow"
+import { PHONE_WITHHELD } from "./sync-decisions"
 import { scheduleRefetch, type SyncStore } from "./sync-flow"
 
 // The logic behind cancelPrintTrailOrder: carries a Medusa cancel to Print
@@ -49,12 +50,13 @@ const nowOf = (ctx: { now?: () => Date }) => (ctx.now ? ctx.now() : new Date())
 // Provider errors may quote the recipient: never log an address.
 const redact = (text: string) => text.replace(/[^\s@<>"']+@[^\s@<>"']+/g, "[email]")
 
-// Attention a settled cancel makes moot: send-side problems and the refund
-// badge. Print Trail and Medusa-side sync codes stay.
+// Attention a settled cancel makes moot: send-side problems, the refund
+// badge and the phone notice. Print Trail and Medusa-side sync codes stay.
 const settledByCancel = (attention: string | null | undefined) =>
   !!attention &&
   (attention === "stock-shortfall" ||
     attention === "refunded-not-cancelled" ||
+    attention === PHONE_WITHHELD ||
     attention.startsWith("retry-cap:") ||
     ACCESS_ATTENTION.has(attention))
 

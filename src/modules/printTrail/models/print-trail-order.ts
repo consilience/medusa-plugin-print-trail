@@ -54,6 +54,10 @@ const PrintTrailOrder = model
     // release (uuids, add-only), so the parcel's shipment email can say so
     // once it dispatches (backOrderReason is null by then).
     pre_order_fulfilments: model.json().nullable(),
+    // The last order Print Trail accepted went without the delivery phone:
+    // it held an email address, which API 1.18.0 refuses. Written with the
+    // accepted order; the order widget shows it whatever the attention.
+    phone_withheld: model.boolean().default(false),
   })
   .indexes([
     { on: ["order_id", "sequence"], unique: true },

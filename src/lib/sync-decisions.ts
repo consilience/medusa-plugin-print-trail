@@ -129,6 +129,11 @@ export const LOCAL_SYNC_CODES = new Set([
   "complete-manually",
 ])
 export const OVERRIDING_ATTENTION = new Set(["pt-cancelled", "pt-draft-after-confirm"])
+// The send path's notice that the order went without its phone number (it
+// held an email address, which API 1.18.0 refuses). Informational: the
+// merchant dismisses it, and any other code replaces it.
+export const PHONE_WITHHELD = "phone-withheld"
+export const NOTICE_ATTENTION = new Set([PHONE_WITHHELD])
 
 export function isSyncAttention(code: string | null | undefined): boolean {
   return !!code && (code.startsWith("pt-") || REMOTE_SYNC_CODES.has(code) || LOCAL_SYNC_CODES.has(code))
@@ -220,11 +225,20 @@ export function nextAttention(current: string | null, remote: string | null): st
   if (remote && OVERRIDING_ATTENTION.has(remote)) {
     return remote
   }
+  if (current && NOTICE_ATTENTION.has(current)) {
+    return remote ?? current
+  }
   if (current && (!isSyncAttention(current) || LOCAL_SYNC_CODES.has(current))) {
     return current
   }
   return remote
 }
+
+// A Medusa-side sync code replaces another sync code, a notice or nothing,
+// never a send block or other non-sync attention. A Print Trail cancel or
+// full edit keeps showing.
+export const localAttention = (current: string | null | undefined, code: string) =>
+  !current || NOTICE_ATTENTION.has(current) || (isSyncAttention(current) && !OVERRIDING_ATTENTION.has(current)) ? code : current
 
 // Final Print Trail codes an admin may dismiss: nothing at Print Trail will
 // change them, so once dealt with they'd otherwise stay on the order for good.

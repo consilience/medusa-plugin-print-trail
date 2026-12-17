@@ -28,7 +28,7 @@ export type PayloadInput = {
 }
 
 export type PayloadResult =
-  | { ok: true; payload: PtCreateOrderRequest }
+  | { ok: true; payload: PtCreateOrderRequest; phoneWithheld?: true }
   | { ok: false; reason: "address-incomplete" | "no-pt-lines"; detail: string }
 
 const NOTE_LIMIT = 500
@@ -53,8 +53,26 @@ const stateCode = (province?: string | null) => {
   return /^[a-z]{1,3}$/i.test(code) ? code.toUpperCase() : undefined
 }
 
+// API 1.18.0 refuses an order whose delivery phone contains "@" (an email
+// address typed in the phone field) with a 422. Such a phone isn't sent, and
+// the merchant is told. Only the "@" is checked, as Print Trail checks it:
+// nothing else about the phone's format.
+export const phoneHoldsEmail = (phone: unknown): boolean => typeof phone === "string" && phone.trim().includes("@")
+
+// The payload without a delivery phone that holds an email address, as the
+// payload hook may put one back. withheld: one was taken out.
+export function withoutEmailPhone(payload: PtCreateOrderRequest): { payload: PtCreateOrderRequest; withheld: boolean } {
+  const details = payload.shippingDetails
+  const contact = details?.deliveryContact
+  if (!details || !contact || !phoneHoldsEmail(contact.phone)) {
+    return { payload, withheld: false }
+  }
+  const { phone: _phone, ...rest } = contact
+  return { payload: { ...payload, shippingDetails: { ...details, deliveryContact: rest } }, withheld: true }
+}
+
 export type ShippingDetailsResult =
-  | { ok: true; shippingDetails: NonNullable<PtCreateOrderRequest["shippingDetails"]> }
+  | { ok: true; shippingDetails: NonNullable<PtCreateOrderRequest["shippingDetails"]>; phoneWithheld?: true }
   | { ok: false; reason: "address-incomplete"; detail: string }
 
 export function buildShippingDetails(
@@ -77,8 +95,13 @@ export function buildShippingDetails(
   }
   const province = clip(address.province, 100)
   const code = stateCode(address.province)
+  // The phone goes with its address or not at all: never the other address's.
+  // Checked as it would be sent, after its limit.
+  const phone = clip(address.phone, 50)
+  const withheld = phoneHoldsEmail(phone)
   return {
     ok: true,
+    ...(withheld ? { phoneWithheld: true as const } : {}),
     shippingDetails: {
       postalAddress: {
         companyName: clip(address.company, 100),
@@ -92,7 +115,7 @@ export function buildShippingDetails(
       deliveryContact: {
         firstName: clip(address.first_name, 100),
         lastName: clip(address.last_name, 100),
-        phone: clip(address.phone, 50),
+        ...(withheld ? {} : { phone }),
         email: clip(input.email, 255),
       },
       note: clip(input.note, NOTE_LIMIT),
@@ -128,5 +151,5 @@ export function buildCreatePayload(input: PayloadInput): PayloadResult {
     shippingDetails: details.shippingDetails,
     orderLines,
   }
-  return { ok: true, payload }
+  return { ok: true, payload, ...(details.phoneWithheld ? { phoneWithheld: true as const } : {}) }
 }
